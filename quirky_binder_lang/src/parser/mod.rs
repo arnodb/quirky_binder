@@ -29,6 +29,18 @@ pub fn parse_nom(input: &str) -> Result<Module<'_>, SpannedError<&str>> {
 #[cfg(not(any(feature = "crafted_parser", feature = "nom_parser")))]
 compile_error!("Need to have at least one parser");
 
+/// Parse a QB module. Line comments (`//`) and nested block comments
+/// (`/* ... */`) can be used wherever whitespace is allowed.
+///
+/// ```
+/// use quirky_binder_lang::parser::parse_module;
+///
+/// let module = parse_module(r#"
+///     // Read the input, then write it out.
+///     { (read() /* - transform() */ - write()) }
+/// "#).unwrap();
+/// assert_eq!(module.items.len(), 1);
+/// ```
 pub fn parse_module(input: &str) -> Result<Module<'_>, SpannedError<&str>> {
     // TODO outside customization
     match None::<()> {
@@ -75,6 +87,7 @@ pub enum SpannedErrorKind {
     Token(&'static str),
     Code,
     UnbalancedCode,
+    UnterminatedBlockComment,
     UnterminatedChar,
     UnterminatedString,
     UnrecognizedToken,
@@ -93,6 +106,7 @@ impl SpannedErrorKind {
             Self::Token(token) => (*token).into(),
             Self::Code => "code".into(),
             Self::UnbalancedCode => "unbalanced code".into(),
+            Self::UnterminatedBlockComment => "unterminated block comment".into(),
             Self::UnterminatedChar => "unterminated char".into(),
             Self::UnterminatedString => "unterminated string".into(),
             Self::UnrecognizedToken => "unrecognized token".into(),
@@ -126,6 +140,38 @@ impl<'a> ToSpannedError<'a> for nom::Err<SpannedError<&'a str>> {
             nom::Err::Error(err) | nom::Err::Failure(err) => err.clone(),
         }
     }
+}
+
+// The opener has already been consumed. Count nested comments as in Rust and RON.
+fn block_comment_len(body: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut pos = 0;
+    while let Some(pair) = body.as_bytes().get(pos..pos + 2) {
+        match pair {
+            b"/*" => depth += 1,
+            b"*/" => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(pos + 2);
+                }
+            }
+            _ => {
+                pos += 1;
+                continue;
+            }
+        }
+        pos += 2;
+    }
+    None
+}
+
+// A quote inside a raw string does not end it unless the hashes match.
+fn raw_string_len(body: &str, hashes: &str) -> Option<usize> {
+    body.match_indices('"').find_map(|(pos, _)| {
+        body[pos + 1..]
+            .starts_with(hashes)
+            .then_some(pos + 1 + hashes.len())
+    })
 }
 
 fn assemble_inputs<'a>(

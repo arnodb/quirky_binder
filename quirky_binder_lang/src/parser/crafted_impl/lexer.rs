@@ -1,6 +1,8 @@
 use logos::Logos;
 use peekmore::{PeekMore, PeekMoreIterator};
 
+use crate::parser::{block_comment_len, raw_string_len};
+
 #[derive(PartialEq, Eq, Clone, Debug, Logos)]
 #[logos(skip r"[ \t\n\r\f]+")]
 pub enum Token<'a> {
@@ -18,6 +20,9 @@ pub enum Token<'a> {
     Colon2(&'a str),
     #[token(",")]
     Comma(&'a str),
+    #[regex(r"//[^\r\n]*")]
+    #[token("/*", Token::parse_block_comment)]
+    Comment(&'a str),
     #[token("-")]
     Dash(&'a str),
     #[regex(r"[A-Z_a-z][A-Z_a-z0-9]*")]
@@ -64,6 +69,7 @@ impl<'a> Token<'a> {
             Self::CloseSquare(span) => span,
             Self::Colon2(span) => span,
             Self::Comma(span) => span,
+            Self::Comment(span) => span,
             Self::Dash(span) => span,
             Self::Ident(span) => span,
             Self::Hash(span) => span,
@@ -82,6 +88,12 @@ impl<'a> Token<'a> {
             Self::Char(span) => span,
             Self::UnrecognizedToken(span) => span,
         }
+    }
+
+    fn parse_block_comment(lexer: &mut logos::Lexer<'a, Self>) -> Option<&'a str> {
+        let end = block_comment_len(lexer.remainder());
+        lexer.bump(end.unwrap_or(lexer.remainder().len()));
+        end.map(|_| lexer.slice())
     }
 
     fn parse_quoted_string(lexer: &mut logos::Lexer<'a, Self>) -> Option<&'a str> {
@@ -118,18 +130,9 @@ impl<'a> Token<'a> {
                 found_end
             }
             Some('r') => {
-                // Adaptation of implementation by matklad:
-                // https://github.com/matklad/fall/blob/527ab331f82b8394949041bab668742868c0c282/lang/rust/syntax/src/rust.fall#L1294-L1324
-                // Who needs more then 25 hashes anyway? :)
-                let q_hashes = concat!('"', "######", "######", "######", "######", "######");
-                let closing = &q_hashes[..lexer.slice().len() - 1]; // skip initial 'r'
-
-                let end = lexer.remainder().find(closing);
-                if let Some(end) = end {
-                    lexer.bump(end + closing.len());
-                } else {
-                    lexer.bump(lexer.remainder().len());
-                }
+                let hashes = &slice[1..slice.len() - 1];
+                let end = raw_string_len(lexer.remainder(), hashes);
+                lexer.bump(end.unwrap_or(lexer.remainder().len()));
                 end.is_some()
             }
             _ => false,
@@ -174,7 +177,11 @@ where
 pub fn lexer(input: &str) -> Lexer<'_, impl Iterator<Item = Token<'_>>> {
     let tokens = Token::lexer(input)
         .spanned()
-        .map(|(res, range)| res.unwrap_or_else(|()| Token::UnrecognizedToken(&input[range])));
+        .filter_map(|(res, range)| match res {
+            Ok(Token::Comment(_)) => None,
+            Ok(token) => Some(token),
+            Err(()) => Some(Token::UnrecognizedToken(&input[range])),
+        });
     Lexer {
         input,
         tokens: tokens.peekmore(),
