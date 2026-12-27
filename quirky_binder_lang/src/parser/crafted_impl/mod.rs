@@ -66,6 +66,16 @@ macro_rules! use_declaration_lookahead {
     };
 }
 
+fn unrecognized_token(span: &str) -> SpannedError<&str> {
+    let (kind, span) = match span.as_bytes() {
+        [b'/', b'*', ..] => (SpannedErrorKind::UnterminatedBlockComment, &span[..2]),
+        [b'\'', ..] => (SpannedErrorKind::UnterminatedChar, &span[..1]),
+        [b'"', ..] => (SpannedErrorKind::UnterminatedString, &span[..1]),
+        _ => (SpannedErrorKind::UnrecognizedToken, span),
+    };
+    SpannedError { kind, span }
+}
+
 macro_rules! match_token {
     ($lexer:expr, $type:path, $err:expr) => {
         match $lexer.tokens().peek() {
@@ -73,6 +83,7 @@ macro_rules! match_token {
                 let token = $lexer.tokens().next().unwrap();
                 Ok(token.as_str())
             }
+            Some(Token::UnrecognizedToken(span)) => Err(unrecognized_token(span)),
             Some(token) => Err(SpannedError {
                 kind: $err,
                 span: token.as_str(),
@@ -520,6 +531,7 @@ where
             | Some(Token::CloseAngle(_))
             | Some(Token::Colon2(_))
             | Some(Token::Comma(_))
+            | Some(Token::Comment(_))
             | Some(Token::Dash(_))
             | Some(Token::Ident(_))
             | Some(Token::Hash(_))
@@ -535,22 +547,7 @@ where
             Some(Token::CloseCurly(_)) | Some(Token::CloseSquare(_)) | None => {
                 break;
             }
-            Some(Token::UnrecognizedToken(span)) => {
-                return match span.chars().next() {
-                    Some('\'') => Err(SpannedError {
-                        kind: SpannedErrorKind::UnterminatedChar,
-                        span: &span[0..1],
-                    }),
-                    Some('"') => Err(SpannedError {
-                        kind: SpannedErrorKind::UnterminatedString,
-                        span: &span[0..1],
-                    }),
-                    _ => Err(SpannedError {
-                        kind: SpannedErrorKind::UnrecognizedToken,
-                        span,
-                    }),
-                };
-            }
+            Some(Token::UnrecognizedToken(span)) => return Err(unrecognized_token(span)),
         }
     }
     Ok(())
@@ -606,22 +603,7 @@ where
                 }
                 None => break,
             },
-            Token::UnrecognizedToken(span) => {
-                return match span.chars().next() {
-                    Some('\'') => Err(SpannedError {
-                        kind: SpannedErrorKind::UnterminatedChar,
-                        span: &span[0..1],
-                    }),
-                    Some('"') => Err(SpannedError {
-                        kind: SpannedErrorKind::UnterminatedString,
-                        span: &span[0..1],
-                    }),
-                    _ => Err(SpannedError {
-                        kind: SpannedErrorKind::UnrecognizedToken,
-                        span,
-                    }),
-                };
-            }
+            Token::UnrecognizedToken(span) => return Err(unrecognized_token(span)),
             _ => false,
         };
         let eaten = lexer.tokens().next().unwrap();

@@ -1,17 +1,14 @@
 use nom::{
     branch::alt,
-    bytes::complete::{escaped, is_not, tag, take_while1},
-    character::complete::{
-        alpha1, alphanumeric1, anychar, char, multispace0, multispace1, satisfy,
-    },
+    bytes::complete::{escaped, is_not, tag, take_till, take_while, take_while1},
+    character::complete::{alpha1, alphanumeric1, anychar, char, multispace1, satisfy},
     combinator::{consumed, cut, eof, opt, peek, recognize},
-    error::ParseError,
     multi::{many0, many0_count, many1_count, many_till},
     sequence::{delimited, pair, preceded, terminated, tuple},
-    AsChar, IResult, InputTakeAtPosition, Parser,
+    IResult, Parser,
 };
 
-use super::{assemble_inputs, SpannedError, SpannedErrorKind};
+use super::{assemble_inputs, block_comment_len, raw_string_len, SpannedError, SpannedErrorKind};
 use crate::ast::{
     ConnectedFilter, Filter, Graph, GraphDefinition, GraphDefinitionSignature, Module, StreamLine,
     StreamLineInput, StreamLineOutput, UseDeclaration,
@@ -50,21 +47,7 @@ fn use_tree(input: &str) -> SpannedResult<&str, &str> {
             simple_path,
             cut(alt((
                 recognize(pair(ds(token("::")), cut(use_sub_tree))),
-                recognize(opt(tuple((
-                    multispace1,
-                    keyword("as"),
-                    cut(pair(
-                        |input| {
-                            multispace1(input).map_err(|err| {
-                                err.map(|_: SpannedError<&str>| SpannedError {
-                                    kind: SpannedErrorKind::Identifier,
-                                    span: fake_lex(input),
-                                })
-                            })
-                        },
-                        identifier,
-                    )),
-                )))),
+                recognize(opt(preceded(ps(keyword("as")), cut(ps(identifier))))),
             ))),
         )),
         recognize(pair(ts(token("::")), cut(use_sub_tree))),
@@ -250,18 +233,35 @@ pub fn filter(input: &str) -> SpannedResult<&str, Filter<'_>> {
 }
 
 fn filter_params(input: &str) -> SpannedResult<&str, &str> {
-    recognize(preceded(
-        token("("),
-        terminated(
-            many0_count(alt((code, recognize(is_not("\"'()[]{}"))))),
-            token(")"),
-        ),
-    ))
-    .parse(input)
+    recognize(delimited(token("("), opt(code), token(")")))(input)
+}
+
+fn comment(input: &str) -> SpannedResult<&str, &str> {
+    if let Some(body) = input.strip_prefix("/*") {
+        let len = block_comment_len(body).ok_or_else(|| {
+            nom::Err::Failure(SpannedError {
+                kind: SpannedErrorKind::UnterminatedBlockComment,
+                span: &input[..2],
+            })
+        })?;
+        return Ok((&body[len..], &input[..len + 2]));
+    }
+    recognize(pair(tag("//"), take_till(|c| c == '\r' || c == '\n')))(input)
+}
+
+fn raw_string(input: &str) -> SpannedResult<&str, &str> {
+    let (body, hashes) = delimited(char('r'), take_while(|c| c == '#'), char('"'))(input)?;
+    let len = raw_string_len(body, hashes).ok_or_else(|| {
+        nom::Err::Failure(SpannedError {
+            kind: SpannedErrorKind::UnterminatedString,
+            span: &input[..hashes.len() + 2],
+        })
+    })?;
+    Ok((&body[len..], &input[..hashes.len() + 2 + len]))
 }
 
 pub fn code(input: &str) -> SpannedResult<&str, &str> {
-    recognize(many1_count(alt((special_code, is_not("\"'()[]{}")))))
+    recognize(many1_count(alt((special_code, is_not("\"'()[]{}/r")))))
         .parse(input)
         .map(|(tail, c)| {
             (
@@ -282,6 +282,10 @@ pub fn code(input: &str) -> SpannedResult<&str, &str> {
 
 fn special_code<'a>(input: &'a str) -> SpannedResult<&'a str, &'a str> {
     recognize(alt((
+        comment,
+        raw_string,
+        tag("/"),
+        tag("r"),
         consumed(preceded(
             char('"'),
             tuple((opt(escaped(is_not("\"\\"), '\\', anychar)), opt(char('"'))))
@@ -314,12 +318,7 @@ fn special_code<'a>(input: &'a str) -> SpannedResult<&'a str, &'a str> {
         }),
         recognize(preceded(
             peek(char('(')),
-            delimited(
-                char('('),
-                many0_count(alt((code, recognize(is_not("\"'()[]{}"))))),
-                char(')'),
-            )
-            .or(|input| {
+            delimited(char('('), opt(code), char(')')).or(|input| {
                 Err(nom::Err::Failure(SpannedError {
                     kind: SpannedErrorKind::UnbalancedCode,
                     span: fake_lex(input),
@@ -328,12 +327,7 @@ fn special_code<'a>(input: &'a str) -> SpannedResult<&'a str, &'a str> {
         )),
         recognize(preceded(
             peek(char('[')),
-            delimited(
-                char('['),
-                many0_count(alt((code, recognize(is_not("\"'()[]{}"))))),
-                char(']'),
-            )
-            .or(|input| {
+            delimited(char('['), opt(code), char(']')).or(|input| {
                 Err(nom::Err::Failure(SpannedError {
                     kind: SpannedErrorKind::UnbalancedCode,
                     span: fake_lex(input),
@@ -342,12 +336,7 @@ fn special_code<'a>(input: &'a str) -> SpannedResult<&'a str, &'a str> {
         )),
         recognize(preceded(
             peek(char('{')),
-            delimited(
-                char('{'),
-                many0_count(alt((code, recognize(is_not("\"'()[]{}"))))),
-                char('}'),
-            )
-            .or(|input| {
+            delimited(char('{'), opt(code), char('}')).or(|input| {
                 Err(nom::Err::Failure(SpannedError {
                     kind: SpannedErrorKind::UnbalancedCode,
                     span: fake_lex(input),
@@ -531,31 +520,29 @@ fn fake_lex(input: &str) -> &str {
     )
 }
 
-fn ds<I, O, E: ParseError<I>, F>(parser: F) -> impl FnMut(I) -> IResult<I, O, E>
-where
-    I: InputTakeAtPosition,
-    <I as InputTakeAtPosition>::Item: AsChar + Clone,
-    F: Parser<I, O, E>,
-{
-    delimited(multispace0, parser, multispace0)
+fn whitespace(input: &str) -> SpannedResult<&str, &str> {
+    recognize(many0_count(alt((multispace1, comment))))(input)
 }
 
-fn ps<I, O, E: ParseError<I>, F>(parser: F) -> impl FnMut(I) -> IResult<I, O, E>
+fn ds<'a, O, F>(parser: F) -> impl FnMut(&'a str) -> SpannedResult<&'a str, O>
 where
-    I: InputTakeAtPosition,
-    <I as InputTakeAtPosition>::Item: AsChar + Clone,
-    F: Parser<I, O, E>,
+    F: Parser<&'a str, O, SpannedError<&'a str>>,
 {
-    preceded(multispace0, parser)
+    delimited(whitespace, parser, whitespace)
 }
 
-fn ts<I, O, E: ParseError<I>, F>(parser: F) -> impl FnMut(I) -> IResult<I, O, E>
+fn ps<'a, O, F>(parser: F) -> impl FnMut(&'a str) -> SpannedResult<&'a str, O>
 where
-    I: InputTakeAtPosition,
-    <I as InputTakeAtPosition>::Item: AsChar + Clone,
-    F: Parser<I, O, E>,
+    F: Parser<&'a str, O, SpannedError<&'a str>>,
 {
-    terminated(parser, multispace0)
+    preceded(whitespace, parser)
+}
+
+fn ts<'a, O, F>(parser: F) -> impl FnMut(&'a str) -> SpannedResult<&'a str, O>
+where
+    F: Parser<&'a str, O, SpannedError<&'a str>>,
+{
+    terminated(parser, whitespace)
 }
 
 #[cfg(test)]

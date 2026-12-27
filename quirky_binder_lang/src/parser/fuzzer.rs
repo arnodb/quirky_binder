@@ -153,7 +153,7 @@ where
             many0_count(
                 alt((
                     code,
-                    recognize(is_not(NO_QUOTE_APOSTROPHE_BRACKETS, MAX_CODE_CHARS)),
+                    recognize(is_not(NO_SPECIAL_CHARACTERS, MAX_CODE_CHARS)),
                 )),
                 MAX_FILTER_PARAMS,
             ),
@@ -225,9 +225,9 @@ const ALL_CHARACTERS: &str = concat!(
     "{|}~"
 );
 
+// Generate slashes outside literals in special_code so we never open a comment by accident.
 const NO_SPECIAL_CHARACTERS: &str = concat!(
-    //"\u{20}!#$%&*+,-./",
-    "\u{20}!$%&*+,-./",
+    "\u{20}!$%&*+,-.",
     "0123456789",
     ":;<=>?@",
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
@@ -259,18 +259,6 @@ const NO_APOSTROPHE_BACKSLASH: &str = concat!(
     //"abcdefghijklmnopqrstuvwxyz",
     "abcdefghijklmnopqstuvwxyz",
     "{|}~"
-);
-
-const NO_QUOTE_APOSTROPHE_BRACKETS: &str = concat!(
-    //"\u{20}!#$%&*+,-./",
-    "\u{20}!$%&*+,-./",
-    "0123456789",
-    ":;<=>?@",
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-    "\\^_`",
-    //"abcdefghijklmnopqrstuvwxyz",
-    "abcdefghijklmnopqstuvwxyz",
-    "|~"
 );
 
 pub fn one_of<R, B>(list: &'static str) -> impl Generator<R, B>
@@ -342,6 +330,9 @@ where
     R: AntiNomRng,
 {
     recognize(alt((
+        tag(" / "),
+        tag("(/* ) */)"),
+        tag("[// ]\n]"),
         recognize(preceded(
             char('"'),
             cut(terminated(
@@ -371,7 +362,7 @@ where
             many0_count(
                 alt((
                     code,
-                    recognize(is_not(NO_QUOTE_APOSTROPHE_BRACKETS, MAX_CODE_CHARS)),
+                    recognize(is_not(NO_SPECIAL_CHARACTERS, MAX_CODE_CHARS)),
                 )),
                 MAX_SPECIAL_CODE,
             ),
@@ -382,7 +373,7 @@ where
             many0_count(
                 alt((
                     code,
-                    recognize(is_not(NO_QUOTE_APOSTROPHE_BRACKETS, MAX_CODE_CHARS)),
+                    recognize(is_not(NO_SPECIAL_CHARACTERS, MAX_CODE_CHARS)),
                 )),
                 MAX_SPECIAL_CODE,
             ),
@@ -393,7 +384,7 @@ where
             many0_count(
                 alt((
                     code,
-                    recognize(is_not(NO_QUOTE_APOSTROPHE_BRACKETS, MAX_CODE_CHARS)),
+                    recognize(is_not(NO_SPECIAL_CHARACTERS, MAX_CODE_CHARS)),
                 )),
                 MAX_SPECIAL_CODE,
             ),
